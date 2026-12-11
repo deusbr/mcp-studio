@@ -70,8 +70,13 @@ node bin/mcp-studio.cjs from-windows --preset excel-com
 # Test the generated server (node --test + live stdio probe + schema token estimate)
 node bin/mcp-studio.cjs test --slug microsoft-excel-mcp
 
-# Install the generated server into Codex, Gemini CLI, and Claude
+# List generated projects or uninstall a generated server
+node bin/mcp-studio.cjs list
 node bin/mcp-studio.cjs install-generated --slug microsoft-excel-mcp
+node bin/mcp-studio.cjs uninstall-generated --slug microsoft-excel-mcp
+
+# Check CLI version
+node bin/mcp-studio.cjs --version
 ```
 
 ---

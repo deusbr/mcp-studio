@@ -144,7 +144,7 @@ async function handleToolCall(name, args = {}) {
       let bp = args.blueprint;
       if (!bp) {
         if (args.targetType === 'openapi' || args.specPath || args.specJson) {
-          bp = inspectOpenApiSpec({ spec: args.specJson, specPath: args.specPath });
+          bp = inspectOpenApiSpec({ spec: args.specJson, specPath: args.specPath, maxTools: args.maxTools });
         } else if (args.targetType === 'cli' || args.command) {
           bp = inspectCliHelp({ command: args.command });
         } else if (args.targetType === 'windows-app' || args.preset || args.processName) {
@@ -180,7 +180,11 @@ async function handleToolCall(name, args = {}) {
       return { projects: store.listProjects(), webUrl: webInfo?.url || null };
     case 'studio_start_web': {
       if (!webInstance) {
-        webInstance = createStudioWebServer({ store, port: args.port || 4325 });
+        const port = args.port === undefined || args.port === null ? 4325 : Number(args.port);
+        if (!Number.isInteger(port) || port < 0 || port > 65535) {
+          throw new Error(`Invalid port: ${args.port}`);
+        }
+        webInstance = createStudioWebServer({ store, port });
         webInfo = await webInstance.listen();
       }
       return { ok: true, ...webInfo };
@@ -193,6 +197,7 @@ async function handleToolCall(name, args = {}) {
 async function handleMessage(msg) {
   if (!msg || typeof msg !== 'object') return;
   if (msg.method === 'initialize') {
+    if (msg.id === undefined || msg.id === null) return;
     return respond(msg.id, {
       protocolVersion: '2024-11-05',
       serverInfo: { name: 'mcp-studio', version: require('../package.json').version },
@@ -200,17 +205,39 @@ async function handleMessage(msg) {
     });
   }
   if (msg.method === 'notifications/initialized') return;
+  if (msg.method === 'ping') {
+    if (msg.id !== undefined && msg.id !== null) respond(msg.id, {});
+    return;
+  }
   if (msg.method === 'tools/list') {
+    if (msg.id === undefined || msg.id === null) return;
     return respond(msg.id, { tools: TOOLS });
   }
   if (msg.method === 'tools/call') {
-    const { name, arguments: args = {} } = msg.params || {};
+    const params = msg.params;
+    if (!params || typeof params !== 'object' || Array.isArray(params) || typeof params.name !== 'string' || !params.name.trim()) {
+      if (msg.id !== undefined && msg.id !== null) {
+        return respondError(msg.id, -32602, 'Invalid params: "name" must be a non-empty string.');
+      }
+      return;
+    }
+    const rawArgs = params.arguments === undefined || params.arguments === null ? {} : params.arguments;
+    if (typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+      if (msg.id !== undefined && msg.id !== null) {
+        return respondError(msg.id, -32602, 'Invalid params: "arguments" must be an object.');
+      }
+      return;
+    }
     try {
-      const payload = await handleToolCall(name, args);
-      return respond(msg.id, {
-        content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }]
-      });
+      const payload = await handleToolCall(params.name, rawArgs);
+      if (msg.id !== undefined && msg.id !== null) {
+        return respond(msg.id, {
+          content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }]
+        });
+      }
+      return;
     } catch (err) {
+      if (msg.id === undefined || msg.id === null) return;
       if (err.code === -32601) return respondError(msg.id, -32601, err.message);
       return respond(msg.id, {
         isError: true,
@@ -218,7 +245,7 @@ async function handleMessage(msg) {
       });
     }
   }
-  if (msg.id !== undefined) {
+  if (msg.id !== undefined && msg.id !== null) {
     respondError(msg.id, -32601, `Method not found: ${msg.method}`);
   }
 }
@@ -228,13 +255,26 @@ if (require.main === module) {
   rl.on('line', (line) => {
     const trimmed = line.trim();
     if (!trimmed) return;
+    let msg;
     try {
-      const msg = JSON.parse(trimmed);
-      handleMessage(msg).catch((err) => {
-        if (msg && msg.id !== undefined) respondError(msg.id, -32603, err.message);
-      });
-    } catch {}
+      msg = JSON.parse(trimmed);
+    } catch {
+      respondError(null, -32700, 'Parse error: invalid JSON.');
+      return;
+    }
+    handleMessage(msg).catch((err) => {
+      if (msg && msg.id !== undefined && msg.id !== null) respondError(msg.id, -32603, err.message);
+    });
   });
+  const shutdown = () => {
+    if (webInstance) {
+      webInstance.close().finally(() => process.exit(0));
+    } else {
+      process.exit(0);
+    }
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 }
 
 module.exports = { TOOLS, handleMessage, handleToolCall };
